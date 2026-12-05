@@ -1795,6 +1795,9 @@ function createStyledTextScratch(): StyledTextScratch {
 }
 
 function contextBufferColor(value: RGBA, color: Uint16Array = new Uint16Array(4), offset = 0): Uint16Array {
+  if (value instanceof RGBA && value._writeChannels(color, offset)) {
+    return color
+  }
   const source = rgbaBuffer(value)
   if (source instanceof Uint16Array && source.length >= 4) {
     const c0 = source[0]

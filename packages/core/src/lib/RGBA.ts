@@ -8,7 +8,11 @@ export const DEFAULT_BACKGROUND_RGB: RGBTriplet = [0, 0, 0]
 const INTENT_RGB = 0
 const INTENT_INDEXED = 1
 const INTENT_DEFAULT = 2
-const ZERO_RGBA_BUFFER = new Uint16Array(4)
+const PACKED_SENTINEL = new Uint16Array(0)
+let pendingC0 = 0
+let pendingC1 = 0
+let pendingC2 = 0
+let pendingC3 = 0
 
 const ANSI16_RGB: readonly RGBTriplet[] = [
   [0x00, 0x00, 0x00],
@@ -44,16 +48,25 @@ function toU8(value: number): number {
 }
 
 function toByte(value: number): number {
+  if ((value | 0) === value && value >= 0 && value <= 255) return value
   return Math.round(Math.max(0, Math.min(255, Number.isFinite(value) ? value : 0)))
 }
 
+function createPackedRGBA(c0: number, c1: number, c2: number, c3: number): RGBA {
+  pendingC0 = c0
+  pendingC1 = c1
+  pendingC2 = c2
+  pendingC3 = c3
+  return new RGBA(PACKED_SENTINEL)
+}
+
 function packRGBA8(r: number, g: number, b: number, a: number, meta: number): RGBA {
-  const rgba = new RGBA(ZERO_RGBA_BUFFER)
-  rgba.buffer[0] = (toByte(r) & 0xff) | (((meta >>> 0) & 0xff) << 8)
-  rgba.buffer[1] = (toByte(g) & 0xff) | (((meta >>> 8) & 0xff) << 8)
-  rgba.buffer[2] = (toByte(b) & 0xff) | (((meta >>> 16) & 0xff) << 8)
-  rgba.buffer[3] = (toByte(a) & 0xff) | (((meta >>> 24) & 0xff) << 8)
-  return rgba
+  return createPackedRGBA(
+    toByte(r) | (((meta >>> 0) & 0xff) << 8),
+    toByte(g) | (((meta >>> 8) & 0xff) << 8),
+    toByte(b) | (((meta >>> 16) & 0xff) << 8),
+    toByte(a) | (((meta >>> 24) & 0xff) << 8),
+  )
 }
 
 function rgbaForAnsi256Index(index: number): RGBA {
@@ -89,21 +102,67 @@ export function ansi256IndexToRgb(index: number): RGBTriplet {
 }
 
 export class RGBA {
-  buffer: Uint16Array
+  private _c0: number
+  private _c1: number
+  private _c2: number
+  private _c3: number
+  private _buf: Uint16Array | undefined = undefined
 
   constructor(buffer: Uint16Array) {
-    // Every color snapshot runs this; indexed copies avoid allocating a subarray view per instance.
-    // Detached buffers report length 0 and short inputs still take the checked partial copy below.
-    const copy = new Uint16Array(4)
-    if (buffer.length === 4) {
-      copy[0] = buffer[0]
-      copy[1] = buffer[1]
-      copy[2] = buffer[2]
-      copy[3] = buffer[3]
-    } else {
-      copy.set(buffer.subarray(0, 4))
+    if (buffer === PACKED_SENTINEL) {
+      this._c0 = pendingC0
+      this._c1 = pendingC1
+      this._c2 = pendingC2
+      this._c3 = pendingC3
+      return
     }
-    this.buffer = copy
+    if (buffer instanceof Uint16Array && buffer.length === 4) {
+      this._c0 = buffer[0]
+      this._c1 = buffer[1]
+      this._c2 = buffer[2]
+      this._c3 = buffer[3]
+      return
+    }
+    const copy = new Uint16Array(4)
+    copy.set(buffer.subarray(0, 4))
+    this._c0 = copy[0]
+    this._c1 = copy[1]
+    this._c2 = copy[2]
+    this._c3 = copy[3]
+  }
+
+  get buffer(): Uint16Array {
+    if (this._buf === undefined) {
+      const b = new Uint16Array(4)
+      b[0] = this._c0
+      b[1] = this._c1
+      b[2] = this._c2
+      b[3] = this._c3
+      this._buf = b
+    }
+    return this._buf
+  }
+
+  set buffer(value: Uint16Array) {
+    this._buf = value
+  }
+
+  /** @internal Fast path for FFI color encoding without materializing a Uint16Array. */
+  _writeChannels(out: Uint16Array, offset: number): boolean {
+    if (this._buf !== undefined) return false
+    const c0 = this._c0
+    const c1 = this._c1
+    const c2 = this._c2
+    const c3 = this._c3
+    const intent = c1 >>> 8
+    if (c2 > 255 || c3 > 255 || intent > 2 || (intent !== 1 && c0 > 255)) {
+      throw new RangeError("Invalid terminal color intent")
+    }
+    out[offset] = c0
+    out[offset + 1] = c1
+    out[offset + 2] = c2
+    out[offset + 3] = c3
+    return true
   }
 
   static fromArray(array: Uint16Array): RGBA {
@@ -111,15 +170,18 @@ export class RGBA {
   }
 
   static fromValues(r: number, g: number, b: number, a: number = 1): RGBA {
-    return packRGBA8(toU8(r), toU8(g), toU8(b), toU8(a), packMeta(INTENT_RGB))
+    return createPackedRGBA(toU8(r), toU8(g), toU8(b), toU8(a))
   }
 
   static clone(rgba: RGBA): RGBA {
-    return new RGBA(rgba.buffer)
+    if (rgba._buf === undefined) {
+      return createPackedRGBA(rgba._c0, rgba._c1, rgba._c2, rgba._c3)
+    }
+    return new RGBA(rgba._buf)
   }
 
   static fromInts(r: number, g: number, b: number, a: number = 255): RGBA {
-    return packRGBA8(r, g, b, a, packMeta(INTENT_RGB))
+    return createPackedRGBA(toByte(r), toByte(g), toByte(b), toByte(a))
   }
 
   static fromHex(hex: string): RGBA {
@@ -146,49 +208,60 @@ export class RGBA {
   }
 
   toInts(): [number, number, number, number] {
-    return [this.buffer[0] & 0xff, this.buffer[1] & 0xff, this.buffer[2] & 0xff, this.buffer[3] & 0xff]
+    const b = this._buf
+    if (b === undefined) {
+      return [this._c0 & 0xff, this._c1 & 0xff, this._c2 & 0xff, this._c3 & 0xff]
+    }
+    return [b[0] & 0xff, b[1] & 0xff, b[2] & 0xff, b[3] & 0xff]
   }
 
   get r(): number {
-    return (this.buffer[0] & 0xff) / 255
+    return ((this._buf === undefined ? this._c0 : this._buf[0]) & 0xff) / 255
   }
 
   set r(value: number) {
-    this.buffer[0] = (this.buffer[0] & 0xff00) | toU8(value)
+    const u8 = toU8(value)
+    if (this._buf === undefined) this._c0 = (this._c0 & 0xff00) | u8
+    else this._buf[0] = (this._buf[0] & 0xff00) | u8
   }
 
   get g(): number {
-    return (this.buffer[1] & 0xff) / 255
+    return ((this._buf === undefined ? this._c1 : this._buf[1]) & 0xff) / 255
   }
 
   set g(value: number) {
-    this.buffer[1] = (this.buffer[1] & 0xff00) | toU8(value)
+    const u8 = toU8(value)
+    if (this._buf === undefined) this._c1 = (this._c1 & 0xff00) | u8
+    else this._buf[1] = (this._buf[1] & 0xff00) | u8
   }
 
   get b(): number {
-    return (this.buffer[2] & 0xff) / 255
+    return ((this._buf === undefined ? this._c2 : this._buf[2]) & 0xff) / 255
   }
 
   set b(value: number) {
-    this.buffer[2] = (this.buffer[2] & 0xff00) | toU8(value)
+    const u8 = toU8(value)
+    if (this._buf === undefined) this._c2 = (this._c2 & 0xff00) | u8
+    else this._buf[2] = (this._buf[2] & 0xff00) | u8
   }
 
   get a(): number {
-    return (this.buffer[3] & 0xff) / 255
+    return ((this._buf === undefined ? this._c3 : this._buf[3]) & 0xff) / 255
   }
 
   set a(value: number) {
-    this.buffer[3] = (this.buffer[3] & 0xff00) | toU8(value)
+    const u8 = toU8(value)
+    if (this._buf === undefined) this._c3 = (this._c3 & 0xff00) | u8
+    else this._buf[3] = (this._buf[3] & 0xff00) | u8
   }
 
   get meta(): number {
-    return (
-      ((this.buffer[0] >>> 8) |
-        ((this.buffer[1] >>> 8) << 8) |
-        ((this.buffer[2] >>> 8) << 16) |
-        ((this.buffer[3] >>> 8) << 24)) >>>
-      0
-    )
+    const b = this._buf
+    const c0 = b === undefined ? this._c0 : b[0]
+    const c1 = b === undefined ? this._c1 : b[1]
+    const c2 = b === undefined ? this._c2 : b[2]
+    const c3 = b === undefined ? this._c3 : b[3]
+    return (((c0 >>> 8) | ((c1 >>> 8) << 8) | ((c2 >>> 8) << 16) | ((c3 >>> 8) << 24)) >>> 0)
   }
 
   get intent(): ColorIntent {
@@ -216,12 +289,14 @@ export class RGBA {
 
   equals(other?: RGBA): boolean {
     if (!other) return false
-    return (
-      this.buffer[0] === other.buffer[0] &&
-      this.buffer[1] === other.buffer[1] &&
-      this.buffer[2] === other.buffer[2] &&
-      this.buffer[3] === other.buffer[3]
-    )
+    const a = this._buf
+    const b = other._buf
+    if (a === undefined && b === undefined) {
+      return this._c0 === other._c0 && this._c1 === other._c1 && this._c2 === other._c2 && this._c3 === other._c3
+    }
+    const ab = a ?? this.buffer
+    const bb = b ?? other.buffer
+    return ab[0] === bb[0] && ab[1] === bb[1] && ab[2] === bb[2] && ab[3] === bb[3]
   }
 }
 
@@ -230,26 +305,52 @@ export function normalizeColorValue(value: ColorInput | null | undefined): Norma
   return { rgba: parseColor(value) }
 }
 
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48
+  if (code >= 65 && code <= 70) return code - 55
+  if (code >= 97 && code <= 102) return code - 87
+  return -1
+}
+
 export function hexToRgb(hex: string): RGBA {
-  hex = hex.replace(/^#/, "")
+  const start = hex.length > 0 && hex.charCodeAt(0) === 35 ? 1 : 0
+  const len = hex.length - start
 
-  if (hex.length === 3) {
-    hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2]
-  } else if (hex.length === 4) {
-    hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3]
+  if (len === 6 || len === 8) {
+    const r0 = hexNibble(hex.charCodeAt(start))
+    const r1 = hexNibble(hex.charCodeAt(start + 1))
+    const g0 = hexNibble(hex.charCodeAt(start + 2))
+    const g1 = hexNibble(hex.charCodeAt(start + 3))
+    const b0 = hexNibble(hex.charCodeAt(start + 4))
+    const b1 = hexNibble(hex.charCodeAt(start + 5))
+    if ((r0 | r1 | g0 | g1 | b0 | b1) >= 0) {
+      if (len === 6) {
+        return createPackedRGBA((r0 << 4) | r1, (g0 << 4) | g1, (b0 << 4) | b1, 255)
+      }
+      const a0 = hexNibble(hex.charCodeAt(start + 6))
+      const a1 = hexNibble(hex.charCodeAt(start + 7))
+      if ((a0 | a1) >= 0) {
+        return createPackedRGBA((r0 << 4) | r1, (g0 << 4) | g1, (b0 << 4) | b1, (a0 << 4) | a1)
+      }
+    }
+  } else if (len === 3 || len === 4) {
+    const r = hexNibble(hex.charCodeAt(start))
+    const g = hexNibble(hex.charCodeAt(start + 1))
+    const b = hexNibble(hex.charCodeAt(start + 2))
+    if ((r | g | b) >= 0) {
+      if (len === 3) {
+        return createPackedRGBA((r << 4) | r, (g << 4) | g, (b << 4) | b, 255)
+      }
+      const a = hexNibble(hex.charCodeAt(start + 3))
+      if (a >= 0) {
+        return createPackedRGBA((r << 4) | r, (g << 4) | g, (b << 4) | b, (a << 4) | a)
+      }
+    }
   }
 
-  if (!/^[0-9A-Fa-f]{6}$/.test(hex) && !/^[0-9A-Fa-f]{8}$/.test(hex)) {
-    console.warn(`Invalid hex color: ${hex}, defaulting to magenta`)
-    return RGBA.fromValues(1, 0, 1, 1)
-  }
-
-  const r = parseInt(hex.substring(0, 2), 16)
-  const g = parseInt(hex.substring(2, 4), 16)
-  const b = parseInt(hex.substring(4, 6), 16)
-  const a = hex.length === 8 ? parseInt(hex.substring(6, 8), 16) : 255
-
-  return RGBA.fromInts(r, g, b, a)
+  const stripped = start === 1 ? hex.slice(1) : hex
+  console.warn(`Invalid hex color: ${stripped}, defaulting to magenta`)
+  return createPackedRGBA(255, 0, 255, 255)
 }
 
 export function rgbToHex(rgb: RGBA): string {
@@ -338,14 +439,18 @@ const CSS_COLOR_NAMES: Record<string, string> = {
 
 export function parseColor(color: ColorInput): RGBA {
   if (typeof color === "string") {
+    if (color.length > 0 && color.charCodeAt(0) === 35) {
+      return hexToRgb(color)
+    }
     const lowerColor = color.toLowerCase()
 
     if (lowerColor === "transparent") {
-      return RGBA.fromValues(0, 0, 0, 0)
+      return createPackedRGBA(0, 0, 0, 0)
     }
 
-    if (CSS_COLOR_NAMES[lowerColor]) {
-      return hexToRgb(CSS_COLOR_NAMES[lowerColor])
+    const named = CSS_COLOR_NAMES[lowerColor]
+    if (named) {
+      return hexToRgb(named)
     }
 
     return hexToRgb(color)

@@ -35,6 +35,7 @@ CPU time did not move. The gain is bytes on the wire, which matters over SSH.
 - Lazy-load `marked` on first Markdown parse (`packages/core/src/renderables/markdown-parser.ts`, `Markdown.ts`) so TUI cold start avoids compiling Markdown regexes and Bun splits `marked` (39.7 KB) into a deferred chunk.
 - Defer `FFIRenderLib` construction until `resolveRenderLib()` (`packages/core/src/zig.ts`), removing top-level eager `dlopen` so callers using `setRenderLibPath()` (including Rove's TUI boot) load the native library once instead of twice.
 - Reuse scratch buffers and eliminate per-chunk allocations in `encodeStyledText` / `contextBufferColor` (`packages/core/src/zig.ts`): hoist `ot_styled_text_chunk` offsets, write RGBA channels straight into the record buffer, fast-path ASCII UTF-8 bytes into a single contiguous buffer with `encodeInto` fallback for non-ASCII, and reuse checkout-guarded scratch buffers across FFI calls.
+- Store packed RGBA channels inline on `RGBA` with lazy `.buffer` `Uint16Array` materialization and allocation-free hex parsing (`packages/core/src/lib/RGBA.ts`, `packages/core/src/zig.ts`), avoiding per-color `Uint16Array(4)` heap allocations on every render frame.
 
 ### Upstream cherry-picks
 - (none yet)

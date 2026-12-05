@@ -57,4 +57,17 @@ describe("RGBA", () => {
     expect(RGBA.fromIndex(4, "#0000ff").equals(RGBA.fromInts(0, 0, 255))).toBe(false)
     expect(RGBA.clone(RGBA.fromIndex(4)).equals(RGBA.fromIndex(4))).toBe(true)
   })
+
+  test("keeps lazy buffer and channel setters synchronized", () => {
+    const color = RGBA.fromInts(10, 20, 30, 40)
+    color.r = 1
+    expect(color.toInts()).toEqual([255, 20, 30, 40])
+    const buf = color.buffer
+    expect(buf[0]).toBe(255)
+    buf[1] = 99
+    expect(color.toInts()).toEqual([255, 99, 30, 40])
+    expect(color.equals(RGBA.fromInts(255, 99, 30, 40))).toBe(true)
+    color.b = 0
+    expect(buf[2]).toBe(0)
+  })
 })

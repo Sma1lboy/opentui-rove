@@ -4,10 +4,7 @@ export const textNodeKeys = ["span", "b", "strong", "i", "em", "u", "br", "a"] a
 export type TextNodeKey = (typeof textNodeKeys)[number]
 
 export class SpanRenderable extends TextNodeRenderable {
-  constructor(
-    private readonly ctx: RenderContext | null,
-    options: TextNodeOptions,
-  ) {
+  constructor(_ctx: RenderContext | null, options: TextNodeOptions) {
     super(options)
   }
 }

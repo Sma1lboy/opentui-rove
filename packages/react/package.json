@@ -15,19 +15,19 @@
   "exports": {
     ".": {
       "import": "./src/index.ts",
-      "types": "./src/index.ts"
+      "types": "./dist/src/index.d.ts"
     },
     "./test-utils": {
       "import": "./src/test-utils.ts",
-      "types": "./src/test-utils.d.ts"
+      "types": "./dist/src/test-utils.d.ts"
     },
     "./runtime-plugin-support": {
       "import": "./scripts/runtime-plugin-support.ts",
-      "types": "./scripts/runtime-plugin-support.ts"
+      "types": "./dist/scripts/runtime-plugin-support.d.ts"
     },
     "./runtime-plugin-support/configure": {
       "import": "./scripts/runtime-plugin-support-configure.ts",
-      "types": "./scripts/runtime-plugin-support-configure.ts"
+      "types": "./dist/scripts/runtime-plugin-support-configure.d.ts"
     },
     "./jsx-runtime": {
       "import": "./jsx-runtime.js",
@@ -42,15 +42,15 @@
     "build": "bun run scripts/build.ts",
     "build:examples": "bun examples/build.ts",
     "build:dev": "bun run scripts/build.ts --dev",
+    "build:types": "tsc -p tsconfig.build.json",
     "publish": "bun ../../scripts/npm-publish.ts publish @opentui/react",
     "test": "bun test"
   },
   "devDependencies": {
-    "@opentui/keymap": "workspace:*",
     "@types/bun": "1.4.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
-    "@types/react-reconciler": "^0.33.0",
+    "@types/react-reconciler": "0.33.0",
     "@types/ws": "^8.18.1",
     "react": ">=19.2.0",
     "react-devtools-core": "^7.0.1",

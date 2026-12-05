@@ -6,7 +6,7 @@
     "url": "https://github.com/anomalyco/opentui",
     "directory": "packages/core"
   },
-  "types": "src/index.ts",
+  "types": "dist/index.d.ts",
   "module": "src/index.ts",
   "main": "src/index.ts",
   "version": "0.8.4",
@@ -22,6 +22,7 @@
     "build": "bun run build:native && bun run build:lib",
     "build:dev": "bun run build:native:dev && bun run build:lib",
     "build:lib": "bun scripts/build.ts --lib",
+    "build:types": "tsc -p tsconfig.build.json",
     "generate:abi": "bun scripts/native-abi.ts",
     "check:abi": "bun scripts/native-abi.ts --check",
     "test:abi": "bun test scripts/native-abi.test.ts",
@@ -62,7 +63,6 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@opentui/keymap": "workspace:*",
     "@types/bun": "1.4.1",
     "@types/node": "^24.0.0",
     "commander": "^13.1.0",
@@ -90,45 +90,45 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "bun": "./src/index.ts",
       "node": "./src/index.ts",
       "import": "./src/index.ts"
     },
     "./testing": {
-      "types": "./src/testing.ts",
+      "types": "./dist/testing.d.ts",
       "bun": "./src/testing.ts",
       "import": "./src/testing.ts"
     },
     "./runtime-plugin": {
-      "types": "./src/runtime-plugin.ts",
+      "types": "./dist/runtime-plugin.d.ts",
       "import": "./src/runtime-plugin.ts"
     },
     "./runtime-plugin-support": {
-      "types": "./src/runtime-plugin-support.ts",
+      "types": "./dist/runtime-plugin-support.d.ts",
       "import": "./src/runtime-plugin-support.ts"
     },
     "./runtime-plugin-support/configure": {
-      "types": "./src/runtime-plugin-support-configure.ts",
+      "types": "./dist/runtime-plugin-support-configure.d.ts",
       "import": "./src/runtime-plugin-support-configure.ts"
     },
     "./yoga": {
-      "types": "./src/yoga.ts",
+      "types": "./dist/yoga.d.ts",
       "bun": "./src/yoga.ts",
       "import": "./src/yoga.ts"
     },
     "./tree-sitter/update-assets": {
-      "types": "./src/lib/tree-sitter/update-assets.ts",
+      "types": "./dist/lib/tree-sitter/update-assets.d.ts",
       "import": "./src/lib/tree-sitter/update-assets.ts"
     },
     "./parser.worker": {
-      "types": "./src/lib/tree-sitter/parser.worker.ts",
+      "types": "./dist/lib/tree-sitter/parser.worker.d.ts",
       "bun": "./src/lib/tree-sitter/parser.worker.ts",
       "node": "./src/lib/tree-sitter/parser.worker.ts",
       "import": "./src/lib/tree-sitter/parser.worker.ts"
     },
     "./node-assets": {
-      "types": "./src/node-assets.ts",
+      "types": "./dist/node-assets.d.ts",
       "import": "./src/node-assets.ts"
     }
   },

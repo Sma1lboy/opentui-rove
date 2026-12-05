@@ -1,10 +1,16 @@
 # opentui-rove
 
-OpenTUI's native library with one change, built for [Rove](https://github.com/Sma1lboy/rove).
+Rove's maintained fork of [OpenTUI](https://github.com/anomalyco/opentui), mounted in [Rove](https://github.com/Sma1lboy/rove) as a git submodule at `vendor/opentui`.
 
-This branch is `v0.8.4` plus one commit in `packages/native/src/renderer.zig`. Everything else, including the JavaScript packages, is upstream's; Rove installs the official `@opentui/core` and loads this library in place of the stock one.
+- **Long-lived branch**: `rove` (fast-forward only — never force-push commits already referenced by Rove's `main`)
+- **Upstream base**: `v0.8.4` (`d4a2af24ba50636da5f222367f91746a1bf89644`)
+- **Remotes**: `origin` = `Sma1lboy/opentui-rove`, `upstream` = `anomalyco/opentui`
 
-## The change
+## Rove changes over upstream `v0.8.4`
+
+### Native (`packages/native/`)
+- `80aa5bb6` — `perf(native): write only the colors that change inside a run of cells`
+- `b2859e19` — `chore: package the native library for Rove` (`scripts/rove-package.ts`)
 
 When a frame changes several styled runs next to each other on one row, the stock encoder writes a reset, a cursor move, the foreground and the background before each run. This build writes only the colors that differ when all three hold:
 
@@ -24,7 +30,13 @@ Measured in Rove on a 132x46 terminal pane, 10 seconds at 60 frames a second, by
 
 CPU time did not move. The gain is bytes on the wire, which matters over SSH.
 
-## Build
+### JS (`packages/core/`, `packages/react/`)
+- Workspace integration for Rove (`vendor/opentui` submodule): dropped unused `@opentui/keymap` workspace devDep, added `build:types` declaration emit scripts, pinned `@types/react-reconciler` to `0.33.0`, exported `OPENTUI_CORE_VERSION`, resolved `@sma1lboy/opentui-rove-<os>-<arch>` ahead of upstream `@opentui/core-<os>-<arch>` in `runtime-assets.bun.ts`, and resolved bundled sibling `parser.worker.js` cleanly.
+
+### Upstream cherry-picks
+- (none yet)
+
+## Build native libraries
 
 Needs Zig 0.17.0 and Bun. From `packages/native`:
 
@@ -38,15 +50,16 @@ zig build -Doptimize=ReleaseFast -Dlibrary-target=x86_64-linux-gnu.2.17 -Drequir
 
 On a Mac with Homebrew's FFmpeg installed, `zig build test` compiles `video-shim.c` against `/opt/homebrew/include` and fails; the library builds above are not affected.
 
-## Packages
+## Native packages
 
 `bun scripts/rove-package.ts <version>` writes one npm package per built target into `dist-rove/`:
 
 - `@sma1lboy/opentui-rove-darwin-arm64`
 - `@sma1lboy/opentui-rove-linux-x64`
 
-Each holds the library, the license notices upstream ships with its own native packages, and a `package.json` naming the OpenTUI version it was built from (`opentui`) and the library file (`lib`). Rove loads the package for the running platform only when that version equals the installed `@opentui/core`; on any other platform or version it uses the stock library. Publish with `npm publish --access public` from each directory.
+Each holds the library, the license notices upstream ships with its own native packages, and a `package.json` naming the OpenTUI version it was built from (`opentui`) and the library file (`lib`). Rove bundles `@opentui/core` and `@opentui/react` JS into `@sma1lboy/rove`'s `dist/cli/`, resolves `@sma1lboy/opentui-rove-<os>-<arch>` first when its `opentui` version matches `OPENTUI_CORE_VERSION`, and falls back to upstream `@opentui/core-<os>-<arch>` on uncovered platforms or when `ROVE_STOCK_OPENTUI=1`. Publish with `npm publish --access public` from each directory.
 
-## Moving to a new OpenTUI
+## Syncing upstream fixes
 
-Rebase the one commit onto the new tag, rebuild, publish with the new version, and bump `@opentui/core` in Rove in the same change.
+- **Targeted fix (default)**: `git fetch upstream && git cherry-pick -x <sha>`, run `bun --filter @opentui/core test && bun --filter @opentui/react test`, record the commit above, push fast-forward to `origin rove`, then advance the `vendor/opentui` gitlink in Rove. If `packages/native/` changed, rebuild and publish `@sma1lboy/opentui-rove-*` and bump `optionalDependencies` in the same Rove PR.
+- **New upstream base tag**: merge the tag into `rove` (never rewrite history referenced by Rove `main`), run `zig build test-abi`, publish updated native packages, and run Rove's `render-track` + `visual-ground-truth`.

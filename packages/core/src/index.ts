@@ -159,3 +159,4 @@ export type {
 export * from "./console.js"
 export { resolveBundledFilePath } from "./platform/runtime.js"
 export * as Yoga from "./yoga.js"
+export { OPENTUI_CORE_VERSION } from "./version.js"

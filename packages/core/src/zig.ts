@@ -1757,8 +1757,60 @@ function rgbaBuffer(value: RGBA): Uint16Array {
   return value.buffer
 }
 
+const EMPTY_U8 = new Uint8Array(0)
+const EMPTY_U32 = new Uint32Array(0)
+const STYLED_TEXT_SCRATCH_MAX_BYTES = 256 * 1024
+const STYLED_TEXT_SCRATCH_MAX_CHUNKS = 4096
+const styledChunkLayout = nativeLayouts.ot_styled_text_chunk
+const STYLED_CHUNK_SIZE = styledChunkLayout.size
+const STYLED_CHUNK_STRIDE = STYLED_CHUNK_SIZE / 4
+const STYLED_CHUNK_ABI_VERSION = nativeConstants.OT_CONTEXT_ABI_VERSION
+const STYLED_CHUNK_STRUCT_SIZE_WORD = styledChunkLayout.fields.struct_size.offset / 4
+const STYLED_CHUNK_ABI_VERSION_WORD = styledChunkLayout.fields.abi_version.offset / 4
+const STYLED_CHUNK_BYTE_COUNT_WORD = styledChunkLayout.fields.byte_count.offset / 4
+const STYLED_CHUNK_FLAGS_WORD = styledChunkLayout.fields.flags.offset / 4
+const STYLED_CHUNK_FG_WORD = styledChunkLayout.fields.foreground.offset / 4
+const STYLED_CHUNK_BG_WORD = styledChunkLayout.fields.background.offset / 4
+const STYLED_CHUNK_FG_HALF = styledChunkLayout.fields.foreground.offset / 2
+const STYLED_CHUNK_BG_HALF = styledChunkLayout.fields.background.offset / 2
+const STYLED_CHUNK_ATTRIBUTES_WORD = styledChunkLayout.fields.attributes.offset / 4
+const STYLED_CHUNK_LINK_OFFSET_WORD = styledChunkLayout.fields.link_offset.offset / 4
+const STYLED_CHUNK_LINK_BYTE_COUNT_WORD = styledChunkLayout.fields.link_byte_count.offset / 4
+
+type StyledTextScratch = {
+  records: Uint32Array
+  colors: Uint16Array
+  bytes: Uint8Array
+  urlBytes: Uint8Array
+}
+
+function createStyledTextScratch(): StyledTextScratch {
+  const records = new Uint32Array(64 * STYLED_CHUNK_STRIDE)
+  return {
+    records,
+    colors: new Uint16Array(records.buffer),
+    bytes: new Uint8Array(4096),
+    urlBytes: new Uint8Array(256),
+  }
+}
+
 function contextBufferColor(value: RGBA, color: Uint16Array = new Uint16Array(4), offset = 0): Uint16Array {
   const source = rgbaBuffer(value)
+  if (source instanceof Uint16Array && source.length >= 4) {
+    const c0 = source[0]
+    const c1 = source[1]
+    const c2 = source[2]
+    const c3 = source[3]
+    const intent = c1 >>> 8
+    if (c2 > 255 || c3 > 255 || intent > 2 || (intent !== 1 && c0 > 255)) {
+      throw new RangeError("Invalid terminal color intent")
+    }
+    color[offset] = c0
+    color[offset + 1] = c1
+    color[offset + 2] = c2
+    color[offset + 3] = c3
+    return color
+  }
   for (let index = 0; index < 4; index++) {
     const channel = source[index]
     if (!Number.isInteger(channel) || channel < 0 || channel > 0xffff) {
@@ -3546,6 +3598,7 @@ export class FFIRenderLib {
   private sceneDestroyHandle: ReturnType<typeof createContextHandleRecord> | undefined = createContextHandleRecord()
   private sceneMoveRecord: ReturnType<typeof createSceneNodeRecord> | undefined = createSceneNodeRecord()
   private sceneHooksRecord: ReturnType<typeof createSceneHooksRecord> | undefined = createSceneHooksRecord()
+  private styledTextScratch: StyledTextScratch | undefined
   private sceneFlushApplied: Uint32Array | undefined = new Uint32Array(1)
   private editorSelectionRecord: ReturnType<typeof createEditorSelectionRecord> | undefined =
     createEditorSelectionRecord()
@@ -4417,11 +4470,54 @@ export class FFIRenderLib {
     text: ContextTextBufferHandle,
     content: StyledText,
   ): void {
-    this.contextTextBufferSetEncodedStyledText(context, text, this.encodeTextBufferStyledText(content))
+    const handle = encodeContextHandle(context, text)
+    const scratch = this.checkoutStyledTextScratch()
+    try {
+      const { bytes, byteCount, records, count, urlBytes, urlByteCount } = this.encodeStyledTextInto(
+        content,
+        true,
+        true,
+        scratch,
+      )
+      this.getYogaHost().runMutation(() => {
+        const pointer = this.nativeContextPointer(context, "ot_text_buffer_set_styled_text")
+        nativeResult(
+          "ot_text_buffer_set_styled_text",
+          this.opentui.symbols.ot_text_buffer_set_styled_text(
+            pointer,
+            handle,
+            byteCount === 0 ? null : bytes.subarray(0, byteCount),
+            byteCount,
+            count === 0 ? null : records.subarray(0, count * STYLED_CHUNK_STRIDE),
+            count,
+            urlByteCount === 0 ? null : urlBytes.subarray(0, urlByteCount),
+            urlByteCount,
+          ),
+        )
+      })
+    } finally {
+      this.releaseStyledTextScratch(scratch)
+    }
   }
 
   public encodeTextBufferStyledText(content: StyledText): NativeEncodedStyledText {
-    return this.encodeStyledText(content, true, true)
+    const scratch = this.checkoutStyledTextScratch()
+    try {
+      const { bytes, byteCount, records, count, urlBytes, urlByteCount } = this.encodeStyledTextInto(
+        content,
+        true,
+        true,
+        scratch,
+      )
+      return {
+        bytes: byteCount === 0 ? EMPTY_U8 : bytes.slice(0, byteCount),
+        records: count === 0 ? EMPTY_U32 : records.slice(0, count * STYLED_CHUNK_STRIDE),
+        count,
+        urlBytes: urlByteCount === 0 ? EMPTY_U8 : urlBytes.slice(0, urlByteCount),
+      }
+    } finally {
+      this.releaseStyledTextScratch(scratch)
+    }
   }
 
   public contextTextBufferSetEncodedStyledText(
@@ -5675,21 +5771,26 @@ export class FFIRenderLib {
     content: StyledText,
   ): void {
     const handle = encodeContextHandle(context, view)
-    const { bytes, records, count } = this.encodeStyledText(content, false)
-    this.getYogaHost().runMutation(() => {
-      const pointer = this.nativeContextPointer(context, "ot_editor_view_set_placeholder")
-      nativeResult(
-        "ot_editor_view_set_placeholder",
-        this.opentui.symbols.ot_editor_view_set_placeholder(
-          pointer,
-          handle,
-          viewOrNull(bytes),
-          bytes.length,
-          count === 0 ? null : records,
-          count,
-        ),
-      )
-    })
+    const scratch = this.checkoutStyledTextScratch()
+    try {
+      const { bytes, byteCount, records, count } = this.encodeStyledTextInto(content, false, false, scratch)
+      this.getYogaHost().runMutation(() => {
+        const pointer = this.nativeContextPointer(context, "ot_editor_view_set_placeholder")
+        nativeResult(
+          "ot_editor_view_set_placeholder",
+          this.opentui.symbols.ot_editor_view_set_placeholder(
+            pointer,
+            handle,
+            byteCount === 0 ? null : bytes.subarray(0, byteCount),
+            byteCount,
+            count === 0 ? null : records.subarray(0, count * STYLED_CHUNK_STRIDE),
+            count,
+          ),
+        )
+      })
+    } finally {
+      this.releaseStyledTextScratch(scratch)
+    }
   }
 
   public onContextEditEvent(
@@ -7567,89 +7668,164 @@ export class FFIRenderLib {
   public sceneSetStyledText(context: NativeContextHandle, node: SceneNodeHandle, content: StyledText): void {
     this.getYogaHost().assertMutable()
     const handle = encodeContextHandle(context, node)
-    const { bytes, records, count, urlBytes } = this.encodeStyledText(content)
-    const pointer = this.nativeContextPointer(context, "ot_scene_set_styled_text")
-    nativeResult(
-      "ot_scene_set_styled_text",
-      this.opentui.symbols.ot_scene_set_styled_text(
-        pointer,
-        handle,
-        viewOrNull(bytes),
-        bytes.length,
-        count === 0 ? null : records,
-        count,
-        viewOrNull(urlBytes),
-        urlBytes.length,
-      ),
-    )
+    const scratch = this.checkoutStyledTextScratch()
+    try {
+      const { bytes, byteCount, records, count, urlBytes, urlByteCount } = this.encodeStyledTextInto(
+        content,
+        true,
+        false,
+        scratch,
+      )
+      const pointer = this.nativeContextPointer(context, "ot_scene_set_styled_text")
+      nativeResult(
+        "ot_scene_set_styled_text",
+        this.opentui.symbols.ot_scene_set_styled_text(
+          pointer,
+          handle,
+          byteCount === 0 ? null : bytes.subarray(0, byteCount),
+          byteCount,
+          count === 0 ? null : records.subarray(0, count * STYLED_CHUNK_STRIDE),
+          count,
+          urlByteCount === 0 ? null : urlBytes.subarray(0, urlByteCount),
+          urlByteCount,
+        ),
+      )
+    } finally {
+      this.releaseStyledTextScratch(scratch)
+    }
   }
 
-  private encodeStyledText(content: StyledText, allowLinks = true, preserveChunkOrdinals = false) {
+  private checkoutStyledTextScratch(): StyledTextScratch {
+    const scratch = this.styledTextScratch ?? createStyledTextScratch()
+    this.styledTextScratch = undefined
+    return scratch
+  }
+
+  private releaseStyledTextScratch(scratch: StyledTextScratch): void {
+    if (
+      this.styledTextScratch === undefined &&
+      scratch.bytes.byteLength <= STYLED_TEXT_SCRATCH_MAX_BYTES &&
+      scratch.urlBytes.byteLength <= STYLED_TEXT_SCRATCH_MAX_BYTES &&
+      scratch.records.length <= STYLED_TEXT_SCRATCH_MAX_CHUNKS * STYLED_CHUNK_STRIDE
+    ) {
+      this.styledTextScratch = scratch
+    }
+  }
+
+  private encodeStyledTextInto(
+    content: StyledText,
+    allowLinks: boolean,
+    preserveChunkOrdinals: boolean,
+    scratch: StyledTextScratch,
+  ) {
     if (typeof content !== "object" || content === null || isStyledText(content) !== true) {
       throw new TypeError("Native scene text requires a string or branded StyledText")
     }
     const chunks = content.chunks
     if (!Array.isArray(chunks)) throw new TypeError("Native scene StyledText requires a chunk array")
     const count = toSafeFFIU32Length(chunks.length, "Scene styled chunk count")
-    const layout = nativeLayouts.ot_styled_text_chunk
-    const stride = layout.size / 4
-    const records = new Uint32Array(count * stride)
-    const colors = new Uint16Array(records.buffer)
-    const parts: Uint8Array[] = []
-    const urls: Uint8Array[] = []
+    const neededRecordWords = count * STYLED_CHUNK_STRIDE
+    if (scratch.records.length < neededRecordWords) {
+      let nextWords = scratch.records.length || 64 * STYLED_CHUNK_STRIDE
+      while (nextWords < neededRecordWords) nextWords *= 2
+      scratch.records = new Uint32Array(nextWords)
+      scratch.colors = new Uint16Array(scratch.records.buffer)
+    }
+    const records = scratch.records
+    const colors = scratch.colors
+    let bytes = scratch.bytes
+    let urlBytes = scratch.urlBytes
     let byteCount = 0
     let urlByteCount = 0
+    let emitted = 0
     for (let index = 0; index < count; index++) {
       const chunk = chunks[index]
       if (typeof chunk !== "object" || chunk === null) throw new TypeError("Invalid native scene StyledText chunk")
       const { __isChunk, text, fg, bg, attributes, link } = chunk
       if (__isChunk !== true || typeof text !== "string") throw new TypeError("Invalid native scene StyledText chunk")
-      const foreground = fg === undefined ? undefined : contextBufferColor(fg)
-      const background = bg === undefined ? undefined : contextBufferColor(bg)
+      const offset = emitted * STYLED_CHUNK_STRIDE
+      const colorBase = offset * 2
+      let flags = 0
+      if (fg !== undefined) {
+        contextBufferColor(fg, colors, colorBase + STYLED_CHUNK_FG_HALF)
+        flags |= 1
+      } else {
+        records[offset + STYLED_CHUNK_FG_WORD] = 0
+        records[offset + STYLED_CHUNK_FG_WORD + 1] = 0
+      }
+      if (bg !== undefined) {
+        contextBufferColor(bg, colors, colorBase + STYLED_CHUNK_BG_HALF)
+        flags |= 2
+      } else {
+        records[offset + STYLED_CHUNK_BG_WORD] = 0
+        records[offset + STYLED_CHUNK_BG_WORD + 1] = 0
+      }
       const attrs = attributes === undefined ? 0 : toSafeFFIU32Length(attributes, "Scene styled chunk attributes")
       if (attrs > ATTRIBUTE_BASE_MASK) throw new RangeError("Native scene StyledText supports only base attributes")
-      let urlBytes: Uint8Array | undefined
+      let linkUrl: string | undefined
       if (link !== undefined) {
         if (!allowLinks) throw new TypeError("Native editor placeholder does not support links")
         if (typeof link !== "object" || link === null) throw new TypeError("Invalid native scene StyledText link")
         const url = link.url
         if (typeof url !== "string") throw new TypeError("Native scene StyledText link requires a URL string")
-        urlBytes = this.encoder.encode(url)
+        linkUrl = url
       }
-      // Encode each chunk separately, preserving legacy replacement of split UTF-16 surrogates.
-      const bytes = this.encoder.encode(text)
-      if (bytes.length === 0 && !preserveChunkOrdinals) continue
-      byteCount = toSafeFFIU32Length(byteCount + bytes.length, "Scene styled text length")
-      const offset = parts.length * stride
-      records[offset + layout.fields.struct_size.offset / 4] = layout.size
-      records[offset + layout.fields.abi_version.offset / 4] = nativeConstants.OT_CONTEXT_ABI_VERSION
-      records[offset + layout.fields.byte_count.offset / 4] = bytes.length
-      records[offset + layout.fields.flags.offset / 4] =
-        (foreground ? 1 : 0) | (background ? 2 : 0) | (urlBytes ? 4 : 0)
-      if (foreground) colors.set(foreground, offset * 2 + layout.fields.foreground.offset / 2)
-      if (background) colors.set(background, offset * 2 + layout.fields.background.offset / 2)
-      records[offset + layout.fields.attributes.offset / 4] = attrs
-      if (urlBytes) {
-        records[offset + layout.fields.link_offset.offset / 4] = urlByteCount
-        records[offset + layout.fields.link_byte_count.offset / 4] = urlBytes.length
-        urlByteCount = toSafeFFIU32Length(urlByteCount + urlBytes.length, "Scene styled URL length")
-        urls.push(urlBytes)
+      const textLen = text.length
+      if (textLen === 0 && !preserveChunkOrdinals) continue
+      let chunkByteLen = 0
+      if (textLen > 0) {
+        const neededBytes = byteCount + textLen * 3
+        if (bytes.byteLength < neededBytes) {
+          let nextSize = bytes.byteLength || 4096
+          while (nextSize < neededBytes) nextSize *= 2
+          const grown = new Uint8Array(nextSize)
+          grown.set(bytes.subarray(0, byteCount))
+          bytes = grown
+          scratch.bytes = grown
+        }
+        let isAscii = true
+        for (let i = 0; i < textLen; i++) {
+          const ch = text.charCodeAt(i)
+          if (ch > 0x7f) {
+            isAscii = false
+            break
+          }
+          bytes[byteCount + i] = ch
+        }
+        chunkByteLen = isAscii ? textLen : this.encoder.encodeInto(text, bytes.subarray(byteCount)).written
       }
-      parts.push(bytes)
+      byteCount = toSafeFFIU32Length(byteCount + chunkByteLen, "Scene styled text length")
+      records[offset + STYLED_CHUNK_STRUCT_SIZE_WORD] = STYLED_CHUNK_SIZE
+      records[offset + STYLED_CHUNK_ABI_VERSION_WORD] = STYLED_CHUNK_ABI_VERSION
+      records[offset + STYLED_CHUNK_BYTE_COUNT_WORD] = chunkByteLen
+      records[offset + STYLED_CHUNK_ATTRIBUTES_WORD] = attrs
+      if (linkUrl !== undefined) {
+        flags |= 4
+        const urlLen = linkUrl.length
+        let chunkUrlBytes = 0
+        if (urlLen > 0) {
+          const neededUrlBytes = urlByteCount + urlLen * 3
+          if (urlBytes.byteLength < neededUrlBytes) {
+            let nextSize = urlBytes.byteLength || 256
+            while (nextSize < neededUrlBytes) nextSize *= 2
+            const grown = new Uint8Array(nextSize)
+            grown.set(urlBytes.subarray(0, urlByteCount))
+            urlBytes = grown
+            scratch.urlBytes = grown
+          }
+          chunkUrlBytes = this.encoder.encodeInto(linkUrl, urlBytes.subarray(urlByteCount)).written
+        }
+        records[offset + STYLED_CHUNK_LINK_OFFSET_WORD] = urlByteCount
+        records[offset + STYLED_CHUNK_LINK_BYTE_COUNT_WORD] = chunkUrlBytes
+        urlByteCount = toSafeFFIU32Length(urlByteCount + chunkUrlBytes, "Scene styled URL length")
+      } else {
+        records[offset + STYLED_CHUNK_LINK_OFFSET_WORD] = 0
+        records[offset + STYLED_CHUNK_LINK_BYTE_COUNT_WORD] = 0
+      }
+      records[offset + STYLED_CHUNK_FLAGS_WORD] = flags
+      emitted++
     }
-    const bytes = new Uint8Array(byteCount)
-    let offset = 0
-    for (const part of parts) {
-      bytes.set(part, offset)
-      offset += part.length
-    }
-    const urlBytes = new Uint8Array(urlByteCount)
-    offset = 0
-    for (const url of urls) {
-      urlBytes.set(url, offset)
-      offset += url.length
-    }
-    return { bytes, records, count: parts.length, urlBytes }
+    return { bytes, byteCount, records, count: emitted, urlBytes, urlByteCount }
   }
 
   public sceneSetSlider(context: NativeContextHandle, node: SceneNodeHandle, options: NativeSceneSliderOptions): void {

@@ -34,6 +34,7 @@ CPU time did not move. The gain is bytes on the wire, which matters over SSH.
 - Workspace integration for Rove (`vendor/opentui` submodule): dropped unused `@opentui/keymap` workspace devDep, added `build:types` declaration emit scripts, pinned `@types/react-reconciler` to `0.33.0`, exported `OPENTUI_CORE_VERSION`, resolved `@sma1lboy/opentui-rove-<os>-<arch>` ahead of upstream `@opentui/core-<os>-<arch>` in `runtime-assets.bun.ts`, and resolved bundled sibling `parser.worker.js` cleanly.
 - Lazy-load `marked` on first Markdown parse (`packages/core/src/renderables/markdown-parser.ts`, `Markdown.ts`) so TUI cold start avoids compiling Markdown regexes and Bun splits `marked` (39.7 KB) into a deferred chunk.
 - Defer `FFIRenderLib` construction until `resolveRenderLib()` (`packages/core/src/zig.ts`), removing top-level eager `dlopen` so callers using `setRenderLibPath()` (including Rove's TUI boot) load the native library once instead of twice.
+- Reuse scratch buffers and eliminate per-chunk allocations in `encodeStyledText` / `contextBufferColor` (`packages/core/src/zig.ts`): hoist `ot_styled_text_chunk` offsets, write RGBA channels straight into the record buffer, fast-path ASCII UTF-8 bytes into a single contiguous buffer with `encodeInto` fallback for non-ASCII, and reuse checkout-guarded scratch buffers across FFI calls.
 
 ### Upstream cherry-picks
 - (none yet)

@@ -1,4 +1,17 @@
-import { Lexer, type MarkedToken } from "marked"
+import { createRequire } from "node:module"
+import type { Lexer as MarkedLexer, MarkedToken } from "marked"
+
+let cachedLexer: typeof MarkedLexer | undefined
+
+export function getMarkedLexer(): typeof MarkedLexer {
+  if (!cachedLexer) {
+    const mod = (
+      typeof require === "function" ? require("marked") : createRequire(import.meta.url)("marked")
+    ) as typeof import("marked")
+    cachedLexer = mod.Lexer
+  }
+  return cachedLexer
+}
 
 export interface ParseState {
   content: string
@@ -24,7 +37,7 @@ export function parseMarkdownIncremental(
     return prevState
   if (!prevState || prevState.tokens.length === 0 || trailingUnstable === 0) {
     try {
-      const tokens = Lexer.lex(newContent, { gfm: true }) as MarkedToken[]
+      const tokens = getMarkedLexer().lex(newContent, { gfm: true }) as MarkedToken[]
       return {
         content: newContent,
         tokens,
@@ -61,7 +74,7 @@ export function parseMarkdownIncremental(
   const remainingContent = newContent.slice(offset)
 
   try {
-    const newTokens = Lexer.lex(remainingContent, { gfm: true }) as MarkedToken[]
+    const newTokens = getMarkedLexer().lex(remainingContent, { gfm: true }) as MarkedToken[]
     return {
       content: newContent,
       tokens: [...stableTokens, ...newTokens],
@@ -69,7 +82,7 @@ export function parseMarkdownIncremental(
     }
   } catch {
     try {
-      const fullTokens = Lexer.lex(newContent, { gfm: true }) as MarkedToken[]
+      const fullTokens = getMarkedLexer().lex(newContent, { gfm: true }) as MarkedToken[]
       return { content: newContent, tokens: fullTokens, stableTokenCount: 0 }
     } catch {
       return { content: newContent, tokens: [], stableTokenCount: 0 }

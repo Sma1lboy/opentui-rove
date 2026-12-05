@@ -32,6 +32,7 @@ CPU time did not move. The gain is bytes on the wire, which matters over SSH.
 
 ### JS (`packages/core/`, `packages/react/`)
 - Workspace integration for Rove (`vendor/opentui` submodule): dropped unused `@opentui/keymap` workspace devDep, added `build:types` declaration emit scripts, pinned `@types/react-reconciler` to `0.33.0`, exported `OPENTUI_CORE_VERSION`, resolved `@sma1lboy/opentui-rove-<os>-<arch>` ahead of upstream `@opentui/core-<os>-<arch>` in `runtime-assets.bun.ts`, and resolved bundled sibling `parser.worker.js` cleanly.
+- Lazy-load `marked` on first Markdown parse (`packages/core/src/renderables/markdown-parser.ts`, `Markdown.ts`) so TUI cold start avoids compiling Markdown regexes and Bun splits `marked` (39.7 KB) into a deferred chunk.
 
 ### Upstream cherry-picks
 - (none yet)

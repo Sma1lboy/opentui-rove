@@ -5,7 +5,7 @@ import type { TextChunk } from "../text-buffer.js"
 import { createTextAttributes } from "../utils.js"
 import type { BorderStyle } from "../lib/border.js"
 import { RGBA, parseColor, type ColorInput } from "../lib/RGBA.js"
-import { Lexer, type MarkedToken, type Token, type Tokens } from "marked"
+import type { MarkedToken, Token, Tokens } from "marked"
 import { CodeRenderable, type OnChunksCallback, type OnHighlightCallback } from "./Code.js"
 import { BoxRenderable } from "./Box.js"
 import { StyledText } from "../lib/styled-text.js"
@@ -19,7 +19,7 @@ import {
 } from "./TextTable.js"
 import type { TreeSitterClient } from "../lib/tree-sitter/index.js"
 import { infoStringToFiletype } from "../lib/tree-sitter/resolve-ft.js"
-import { parseMarkdownIncremental, type ParseState } from "./markdown-parser.js"
+import { getMarkedLexer, parseMarkdownIncremental, type ParseState } from "./markdown-parser.js"
 import { detectLinks, normalizeMarkdownLinkTarget } from "../lib/detect-links.js"
 import type { SimpleHighlight } from "../lib/tree-sitter/types.js"
 import { MAX_LINK_URL_BYTES } from "../zig.js"
@@ -583,7 +583,7 @@ export class MarkdownRenderable extends Renderable {
     }
 
     if (chunks.length === 0 && "text" in token && typeof token.text === "string") {
-      this.renderInlineContent(Lexer.lexInline(token.text), chunks)
+      this.renderInlineContent(getMarkedLexer().lexInline(token.text), chunks)
     }
 
     return chunks.length > 0 ? new StyledText(chunks) : undefined
